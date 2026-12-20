@@ -1,0 +1,47 @@
+Feature: Logger configuration and lifecycle
+
+  # TestConfiguration
+  Scenario: Configure the logger and report shutdown failures
+    Given default or overridden logging settings
+    When Fx starts the logger and a stop hook fails
+    Then the manifest declares open as the default format
+    And the logger respects the format, level and caller settings
+    And Fx emits one OnStop hook failed event at error level
+
+  # TestInvalidEnvironment
+  Scenario: Identify invalid logging settings
+    Given an invalid level, format or caller flag
+    When Fx constructs the application
+    Then the error identifies the environment variable
+
+  # TestBufferLifecycle
+  Scenario: Reject invalid configuration before startup
+    Given an invalid log format or domain configuration
+    When the application runs in a child process
+    Then it exits with an error naming the variable on stderr without exposing the invalid format or writing to stdout
+
+  # TestBufferLifecycle
+  Scenario: Flush records on lifecycle errors
+    Given buffered logging and an invoke, start or stop failure
+    When the application exits
+    Then the process reports failure and emits the expected records
+
+  # TestBufferLifecycle
+  Scenario: Flush both output formats on clean shutdown
+    Given buffered logging in open or elastic format
+    When OnStart requests shutdown through fx.Shutdowner and Run exits successfully
+    Then stdout contains exactly one started event from the fx logger under the configured logger key
+    And the application startup and shutdown records appear exactly once
+
+  # TestCompositionValidation
+  Scenario: Reject invalid buffer settings before logger construction
+    Given an enabled buffer with negative size and flush interval
+    When confx loads the configuration without zapfx.Module
+    Then confmaker reports a validation error identifying both settings
+
+  # TestComposition
+  Scenario: Resolve the logger through confx.Declare
+    Given the Elastic profile and warn level in the environment
+    When Fx starts the declared application with zapfx.Module
+    Then the configuration uses the canonical elastic profile and warn level
+    And the logger uses warn and the application stops successfully
