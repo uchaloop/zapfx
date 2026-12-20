@@ -1,0 +1,79 @@
+Feature: Buffered output
+
+  # TestBufferConfig
+  Scenario: Buffer settings
+    Given disabled buffering or enabled buffering with zero or negative settings
+    When the logger is constructed
+    Then only enabled buffering rejects negative sizes or intervals
+
+  # TestBuffer
+  Scenario: Explicit sync and normal shutdown
+    Given a running logger with a long flush interval
+    When an error is synced and the application stops with another record pending
+    Then each record appears once and writes after shutdown are direct
+
+  # TestBufferCanceledStop
+  Scenario: Flush on canceled shutdown
+    Given a running application with a pending record
+    When Stop receives an already canceled context
+    Then Stop reports cancellation, the record appears once and later writes are direct
+
+  # TestBufferConcurrentStop
+  Scenario: Write during shutdown
+    Given five writers waiting for the shutdown hook
+    When each writer logs one record inside the hook and continues logging
+    Then all 500 records arrive, the pending record appears once and later writes are direct
+
+  # TestPeriodicFlush
+  Scenario: Timer flush
+    Given a short flush interval
+    When a record is written in each of two successive cycles
+    Then the reader receives each record before the timeout without an explicit sync
+
+  # TestFlushError
+  Scenario: Shutdown reports a failed flush
+    Given a buffered writer with a closed pipe reader
+    When Fx stops with a pending record
+    Then the stop error wraps io.ErrClosedPipe and a repeated stop succeeds
+
+  # TestBufferCapacity
+  Scenario: Capacity and restart
+    Given a four-byte buffer containing abc
+    When de is written and the buffer is stopped and restarted before writing f
+    Then abc flushes on overflow, de on the first stop and f on the second stop
+
+  # TestBufferRestart
+  Scenario: Restart one Fx application after a failed start
+    Given a startup hook that fails only on its first invocation
+    When the application completes two more start and stop cycles
+    Then startup and post-stop writes are direct and each stop flushes its pending record once
+
+  # TestBufferRecovery
+  Scenario: Recover from a failed flush
+    Given a pending record rejected by the output
+    When start is repeated before shutdown and the flush fails
+    Then repeated stop succeeds, direct writes resume and a new buffer supports explicit sync
+
+  # TestBufferConcurrentRestart
+  Scenario: Preserve unique records across mode changes
+    Given concurrent writers sending distinct record IDs
+    When each cycle waits for a write from every worker before syncing and stopping
+    Then every record arrives exactly once
+
+  # TestBufferCanceledStart
+  Scenario: Preserve diagnostics when startup is canceled
+    Given a hook that logs before canceling the startup context
+    When Fx returns the cancellation error
+    Then the startup record is already visible without a manual flush
+
+  # TestBufferStarted
+  Scenario: Write the startup event directly on each successful start
+    Given a debug logger with buffering enabled
+    When the application starts and stops twice in sequence
+    Then started is visible immediately, later records wait for shutdown and direct sync succeeds before and after each run
+
+  # TestBufferFallbackError
+  Scenario: Report a fallback flush failure once
+    Given a pending record rejected by the output and a skipped stop hook
+    When the logger receives two Stopped events
+    Then stderr reports the failure once and direct writes resume

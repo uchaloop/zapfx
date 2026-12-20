@@ -1,0 +1,49 @@
+Feature: Fx logger registration
+
+  # TestModule
+  Scenario: Caller policy
+    Given default, debug or explicit caller settings
+    When Fx builds the logger
+    Then application records follow the caller policy and Fx events use debug level
+
+  # TestProvidedOptions
+  Scenario: Options from a provider
+    Given a module provides a core and a threshold field
+    When an invocation fails
+    Then Fx preserves the startup error and logs it through the configured core with the inherited field
+
+  # TestIndependentApplications
+  Scenario: Logger isolation
+    Given two independent Fx applications
+    When each application resolves its logger
+    Then the loggers do not share application state
+
+  # TestFxEventFields
+  Scenario: Lifecycle diagnostics
+    Given an application logger with caller and stack tracing
+    When hooks succeed or fail during start or stop
+    Then Fx retains its own diagnostics without duplicate annotations and application logs retain caller and stack information
+
+  # TestConfigValidate
+  Scenario: Validate logging settings before creating a logger
+    Given a zero, mixed-case or invalid configuration
+    When Config.Validate checks the format and enabled buffer settings
+    Then it reports all invalid settings together and ignores disabled buffer limits
+
+  # TestConfigDefaults
+  Scenario: Apply defaults to an empty configuration
+    Given a zero configuration
+    When SetDefaults runs
+    Then the format is open, level is info, caller is automatic and buffering defaults to off with 64 KiB and one second
+
+  # TestFormatDiagnostic
+  Scenario: Reject an unknown profile without disclosing its value
+    Given an unsupported profile
+    When the format is encoded, decoded or validated
+    Then the errors list the supported profiles and omit the input
+
+  # TestConfigDefaults
+  Scenario: Apply defaults to an existing configuration
+    Given an elastic debug configuration with explicit caller and buffer settings
+    When SetDefaults runs
+    Then only the profile, buffer size and flush interval are reset to open, 64 KiB and one second
