@@ -4,14 +4,8 @@ import (
 	"cmp"
 	"io"
 	"sync"
-	"time"
 
 	"go.uber.org/zap/zapcore"
-)
-
-const (
-	defaultBufferSize    = 64 << 10
-	defaultFlushInterval = time.Second
 )
 
 type buffer struct {

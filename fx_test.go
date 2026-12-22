@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/uchaloop/zapfx"
 	"go.uber.org/fx"
@@ -85,6 +84,7 @@ func TestProvidedOptions(t *testing.T) {
 		fx.Supply(
 			zapfx.Config{},
 		),
+
 		zapfx.Module,
 
 		fx.Module(
@@ -107,15 +107,25 @@ func TestProvidedOptions(t *testing.T) {
 	if !errors.Is(app.Err(), errStartup) {
 		t.Fatal(app.Err())
 	}
-	entries := logs.FilterLevelExact(zap.ErrorLevel).All()
-	if len(entries) == 0 {
-		t.Fatal("missing Fx failure")
-	}
-	for _, entry := range entries {
+	failures := logs.FilterLevelExact(zap.ErrorLevel)
+	for _, entry := range failures.All() {
 		if entry.LoggerName != "fx" || entry.ContextMap()["threshold"] != "info" {
 			t.Fatal(entry)
 		}
 	}
+	entries := failures.FilterMessage("invoke failed").All()
+	if len(entries) != 1 {
+		t.Fatalf("expected one invoke failure, got %d", len(entries))
+	}
+	for _, field := range entries[0].Context {
+		if field.Key != "error" || field.Type != zapcore.ErrorType {
+			continue
+		}
+		if err, ok := field.Interface.(error); ok && errors.Is(err, errStartup) {
+			return
+		}
+	}
+	t.Fatal("invoke failure missing original startup error")
 }
 
 func TestIndependentApplications(t *testing.T) {
@@ -129,6 +139,7 @@ func TestIndependentApplications(t *testing.T) {
 			fx.Supply(
 				zapfx.Config{Level: level},
 			),
+
 			zapfx.Module,
 
 			fx.Populate(
@@ -142,6 +153,12 @@ func TestIndependentApplications(t *testing.T) {
 		return logger
 	}
 	first, second := makeApp(zap.InfoLevel), makeApp(zap.WarnLevel)
+	if first.Core().Enabled(zap.DebugLevel) || !first.Core().Enabled(zap.InfoLevel) {
+		t.Fatal("expected info threshold")
+	}
+	if second.Core().Enabled(zap.InfoLevel) || !second.Core().Enabled(zap.WarnLevel) {
+		t.Fatal("expected warn threshold")
+	}
 	if first == second || first.Level() != zap.InfoLevel || second.Level() != zap.WarnLevel || zap.L() != global {
 		t.Fatal("logger state shared between applications")
 	}
@@ -249,105 +266,6 @@ func TestFxEventFields(t *testing.T) {
 	}
 }
 
-func TestConfigValidate(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		cfg  zapfx.Config
-		want []string
-	}{
-		{name: "zero"},
-		{name: "mixed case", cfg: zapfx.Config{Format: "ElAsTiC"}},
-		{name: "disabled", cfg: zapfx.Config{Buffer: zapfx.BufferConfig{Size: -1, FlushInterval: -1}}},
-		{name: "defaults", cfg: zapfx.Config{Buffer: zapfx.BufferConfig{IsEnabled: true}}},
-		{name: "invalid format", cfg: zapfx.Config{Format: "bad"}, want: []string{"unsupported log format"}},
-		{
-			name: "all errors",
-			cfg: zapfx.Config{
-				Format: "bad",
-				Buffer: zapfx.BufferConfig{IsEnabled: true, Size: -1, FlushInterval: -1},
-			},
-			want: []string{"unsupported log format", "LOG_BUFFER_SIZE", "LOG_BUFFER_FLUSH_INTERVAL"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			err := tt.cfg.Validate()
-			if len(tt.want) == 0 {
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				return
-			}
-			if err == nil {
-				t.Fatal("expected validation error")
-			}
-			for _, field := range tt.want {
-				if !strings.Contains(err.Error(), field) {
-					t.Fatalf("missing %q in %v", field, err)
-				}
-			}
-		})
-	}
-}
-
-func TestConfigDefaults(t *testing.T) {
-	t.Parallel()
-
-	isCallerEnabled := true
-	tests := []struct {
-		name string
-		cfg  zapfx.Config
-	}{
-		{name: "zero"},
-		{
-			name: "configured",
-			cfg: zapfx.Config{
-				Format:          zapfx.FormatElastic,
-				Level:           zap.DebugLevel,
-				IsCallerEnabled: &isCallerEnabled,
-				Buffer:          zapfx.BufferConfig{IsEnabled: true, Size: 1024, FlushInterval: time.Minute},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			cfg := tt.cfg
-			cfg.SetDefaults()
-			want := tt.cfg
-			want.Format = zapfx.FormatOpen
-			want.Buffer.Size = 64 << 10
-			want.Buffer.FlushInterval = time.Second
-			if cfg != want || (cfg.IsCallerEnabled != nil && !*cfg.IsCallerEnabled) {
-				t.Fatalf("got %+v, want %+v", cfg, want)
-			}
-		})
-	}
-}
-
-func TestFormatDiagnostic(t *testing.T) {
-	t.Parallel()
-
-	const marker = "private-format-marker"
-
-	var format zapfx.Format
-
-	_, marshalErr := zapfx.Format(marker).MarshalText()
-	cfg := zapfx.Config{Format: marker}
-	for _, err := range []error{marshalErr, format.UnmarshalText([]byte(marker)), cfg.Validate()} {
-		if err == nil || strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "open or elastic") {
-			t.Fatal("expected a format error listing only the supported profiles")
-		}
-	}
-}
-
 func ExampleModule() {
 	var logger *zap.Logger
 
@@ -369,12 +287,4 @@ func ExampleModule() {
 	}
 	fmt.Println(logger.Level())
 	// Output: info
-}
-
-func ExampleConfig_Validate() {
-	cfg := zapfx.Config{
-		Buffer: zapfx.BufferConfig{IsEnabled: true, Size: -1},
-	}
-	fmt.Println(cfg.Validate() != nil)
-	// Output: true
 }

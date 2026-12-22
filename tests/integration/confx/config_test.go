@@ -70,10 +70,11 @@ func TestConfiguration(t *testing.T) {
 				confx.FromLoader(loader),
 				confx.FromHandle(handle),
 
-				zapfx.Module,
 				fx.Supply(
 					[]zap.Option{zap.WrapCore(func(zapcore.Core) zapcore.Core { return core })},
 				),
+
+				zapfx.Module,
 
 				fx.Populate(
 					&cfg,

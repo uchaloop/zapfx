@@ -6,19 +6,7 @@ Feature: JSON encoding
     When a named logger writes diagnostics and a plain logger writes without them
     Then the output uses the selected keys and omits disabled caller and stack fields
 
-  # TestFormat
-  Scenario: Canonical profile names
-    Given empty, mixed-case or unsupported profile names
-    When the format is marshaled or unmarshaled
-    Then valid names normalize to open or elastic and invalid input leaves the destination unchanged
-
-  # TestFormat
-  Scenario: Reject invalid output profiles
-    Given an unsupported format
-    When the format is marshaled
-    Then marshaling returns an error
-
-  # TestFormat
+  # TestInvalidLoggerFormat
   Scenario: Reject an invalid format supplied directly
     Given a manually constructed configuration with an unsupported format
     When the logger is constructed

@@ -5,7 +5,8 @@ Feature: Logger configuration and lifecycle
     Given default or overridden logging settings
     When Fx starts the logger and a stop hook fails
     Then the manifest declares open as the default format
-    And the logger respects the format, level and caller settings
+    And the loaded configuration has the expected canonical format and level
+    And the observer records one sample with the expected caller setting
     And Fx emits one OnStop hook failed event at error level
 
   # TestInvalidEnvironment
@@ -15,23 +16,40 @@ Feature: Logger configuration and lifecycle
     Then the error identifies the environment variable
 
   # TestBufferLifecycle
-  Scenario: Reject invalid configuration before startup
-    Given an invalid log format or domain configuration
-    When the application runs in a child process
-    Then it exits with an error naming the variable on stderr without exposing the invalid format or writing to stdout
+  Scenario Outline: Reject invalid configuration before startup
+    Given a child process with invalid <setting>
+    When the application runs
+    Then it exits with code 1 and reports <key> on stderr with empty stdout
+    And the invalid format marker is absent from stderr for the format case
+
+    Examples:
+      | setting       | key        |
+      | log format    | LOG_FORMAT |
+      | domain port   | PORT       |
 
   # TestBufferLifecycle
-  Scenario: Flush records on lifecycle errors
-    Given buffered logging and an invoke, start or stop failure
-    When the application exits
-    Then the process reports failure and emits the expected records
+  Scenario Outline: Preserve diagnostics on lifecycle errors
+    Given a child process with buffering enabled
+    When <phase> fails
+    Then the process exits with code 1 and stdout includes <record> and <diagnostic> exactly once each
+
+    Examples:
+      | phase   | record        | diagnostic   |
+      | Invoke  | before-invoke | start failed |
+      | OnStart | before-start  | start failed |
+      | OnStop  | last-record   | stop failed  |
 
   # TestBufferLifecycle
-  Scenario: Flush both output formats on clean shutdown
-    Given buffered logging in open or elastic format
-    When OnStart requests shutdown through fx.Shutdowner and Run exits successfully
-    Then stdout contains exactly one started event from the fx logger under the configured logger key
-    And the application startup and shutdown records appear exactly once
+  Scenario Outline: Flush both output formats on clean shutdown
+    Given buffered logging at debug level in <format> format
+    When OnStart requests shutdown through fx.Shutdowner
+    Then the process exits with code 0 and stdout contains one started event with <key> equal to fx
+    And before-invoke, before-start and last-record each appear exactly once
+
+    Examples:
+      | format  | key        |
+      | open    | logger     |
+      | elastic | log.logger |
 
   # TestCompositionValidation
   Scenario: Reject invalid buffer settings before logger construction
