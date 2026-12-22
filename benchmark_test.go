@@ -10,6 +10,8 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
+type benchmarkFunc func(*testing.B)
+
 func BenchmarkLogger(b *testing.B) {
 	tests := []struct {
 		name                                     string
@@ -46,7 +48,7 @@ func BenchmarkLogger(b *testing.B) {
 					logger.Info("done", zap.Int("id", 1), zap.Duration("duration", time.Second))
 				}
 
-				benchmarkOperation(b, write)
+				benchmarkOperation(b, func(*testing.B) benchmarkFunc { return write })
 			})
 		}
 	}
@@ -93,59 +95,97 @@ func BenchmarkBuffer(b *testing.B) {
 		{name: "Buffered", isBuffered: true},
 	}
 
+	data := make([]byte, 256)
+	tests := []struct {
+		name  string
+		setup func(*buffer) benchmarkFunc
+	}{
+		{
+			name: "Write",
+			setup: func(w *buffer) benchmarkFunc {
+				return func(b *testing.B) {
+					if _, err := w.Write(data); err != nil {
+						b.Error(err)
+					}
+				}
+			},
+		},
+		{
+			name: "Sync",
+			setup: func(w *buffer) benchmarkFunc {
+				return func(b *testing.B) {
+					if err := w.Sync(); err != nil {
+						b.Error(err)
+					}
+				}
+			},
+		},
+		{
+			name: "Info",
+			setup: func(w *buffer) benchmarkFunc {
+				logger := zap.New(
+					zapcore.NewCore(zapcore.NewJSONEncoder(makeEncoderConfig(FormatOpen)), w, zap.InfoLevel),
+				)
+				fields := []zap.Field{zap.Int64("id", 123), zap.String("service", "example-api")}
+
+				return func(*testing.B) { logger.Info("request completed", fields...) }
+			},
+		},
+		{
+			name: "WriteSync",
+			setup: func(w *buffer) benchmarkFunc {
+				return func(b *testing.B) {
+					if _, err := w.Write(data); err != nil {
+						b.Error(err)
+
+						return
+					}
+					if err := w.Sync(); err != nil {
+						b.Error(err)
+					}
+				}
+			},
+		},
+	}
+
 	for _, mode := range modes {
-		b.Run(mode.name, func(b *testing.B) {
-			w := makeBuffer(BufferConfig{FlushInterval: time.Hour}, io.Discard)
-			if mode.isBuffered {
-				w.start()
-				defer w.stop()
-			}
-
-			data := make([]byte, 256)
-			if _, err := w.Write(data); err != nil {
-				b.Fatal(err)
-			}
-			if err := w.Sync(); err != nil {
-				b.Fatal(err)
-			}
-
-			logger := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(makeEncoderConfig(FormatOpen)), w, zap.InfoLevel))
-			fields := []zap.Field{zap.Int64("id", 123), zap.String("service", "example-api")}
-			tests := []struct {
-				name string
-				run  func(*testing.B)
-			}{
-				{
-					name: "Write",
-					run: func(b *testing.B) {
-						if _, err := w.Write(data); err != nil {
-							b.Error(err)
-						}
-					},
-				},
-				{
-					name: "Sync",
-					run: func(b *testing.B) {
-						if err := w.Sync(); err != nil {
-							b.Error(err)
-						}
-					},
-				},
-				{
-					name: "Info",
-					run:  func(*testing.B) { logger.Info("request completed", fields...) },
-				},
-			}
-			for _, tt := range tests {
-				b.Run(tt.name, func(b *testing.B) { benchmarkOperation(b, tt.run) })
-			}
-		})
+		for _, tt := range tests {
+			b.Run(mode.name+"/"+tt.name, func(b *testing.B) {
+				benchmarkOperation(b, func(b *testing.B) benchmarkFunc {
+					return tt.setup(makeBenchmarkBuffer(b, mode.isBuffered, data))
+				})
+			})
+		}
 	}
 }
 
-func benchmarkOperation(b *testing.B, run func(*testing.B)) {
+func makeBenchmarkBuffer(b *testing.B, isBuffered bool, data []byte) *buffer {
+	b.Helper()
+
+	w := makeBuffer(BufferConfig{FlushInterval: time.Hour}, io.Discard)
+	if isBuffered {
+		w.start()
+		b.Cleanup(func() {
+			if err := w.stop(); err != nil {
+				b.Error(err)
+			}
+		})
+	}
+	if _, err := w.Write(data); err != nil {
+		b.Fatal(err)
+	}
+	if err := w.Sync(); err != nil {
+		b.Fatal(err)
+	}
+
+	return w
+}
+
+func benchmarkOperation(b *testing.B, setup func(*testing.B) benchmarkFunc) {
 	b.Run("Serial", func(b *testing.B) {
+		run := setup(b)
 		b.ReportAllocs()
+		b.ResetTimer()
 
 		for b.Loop() {
 			run(b)
@@ -153,7 +193,9 @@ func benchmarkOperation(b *testing.B, run func(*testing.B)) {
 	})
 
 	b.Run("Parallel", func(b *testing.B) {
+		run := setup(b)
 		b.ReportAllocs()
+		b.ResetTimer()
 
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {

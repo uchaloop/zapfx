@@ -1,34 +1,48 @@
 Feature: Buffered output
 
   # TestBufferConfig
-  Scenario: Buffer settings
-    Given disabled buffering or enabled buffering with zero or negative settings
+  Scenario Outline: Resolve buffer settings when constructing a logger
+    Given buffering is <enabled> with size <size> and interval <interval> in nanoseconds
     When the logger is constructed
-    Then only enabled buffering rejects negative sizes or intervals
+    Then the result is <result>
+
+    Examples:
+      | enabled | size | interval | result                                                    |
+      | false   | -1   | -1       | successful construction without a buffer                  |
+      | true    | -1   | 0        | error without a buffer                                    |
+      | true    | 0    | -1       | error without a buffer                                    |
+      | true    | 0    | 0        | a buffer configured with 64 KiB and a one-second interval |
 
   # TestBuffer
   Scenario: Explicit sync and normal shutdown
     Given a running logger with a long flush interval
     When an error is synced and the application stops with another record pending
-    Then each record appears once and writes after shutdown are direct
+    Then the explicitly synced record and the pending record each appear once after Stop
+    And writes after shutdown are direct
 
   # TestBufferCanceledStop
   Scenario: Flush on canceled shutdown
-    Given a running application with a pending record
+    Given a running application with an explicitly synced record and a pending record
     When Stop receives an already canceled context
-    Then Stop reports cancellation, the record appears once and later writes are direct
+    Then Stop reports cancellation and both records appear exactly once
+    And later writes are direct
 
   # TestBufferConcurrentStop
   Scenario: Write during shutdown
-    Given five writers waiting for the shutdown hook
+    Given five writers waiting for the shutdown hook after an explicit sync and a pending write
     When each writer logs one record inside the hook and continues logging
-    Then all 500 records arrive, the pending record appears once and later writes are direct
+    Then each ID from 0 through 499 arrives exactly once
+    And the explicitly synced record and the pending record each appear once after Stop
+    And later writes are direct
 
   # TestPeriodicFlush
-  Scenario: Timer flush
-    Given a short flush interval
-    When a record is written in each of two successive cycles
-    Then the reader receives each record before the timeout without an explicit sync
+  Scenario: The first write starts the periodic flush timer on each run
+    Given a seven-second interval and a first write half an interval after startup
+    When two successive records are written one interval apart without explicit sync
+    Then each record is pending one nanosecond before its tick and delivered once at the tick
+    And stopping flushes a pending third record and restores direct writes
+    And no extra records arrive over the next two intervals
+    And the same behavior holds after restarting the buffer
 
   # TestFlushError
   Scenario: Shutdown reports a failed flush
@@ -38,7 +52,7 @@ Feature: Buffered output
 
   # TestBufferCapacity
   Scenario: Capacity and restart
-    Given a four-byte buffer containing abc
+    Given a four-byte buffer containing abc with no output yet
     When de is written and the buffer is stopped and restarted before writing f
     Then abc flushes on overflow, de on the first stop and f on the second stop
 
@@ -70,7 +84,9 @@ Feature: Buffered output
   Scenario: Write the startup event directly on each successful start
     Given a debug logger with buffering enabled
     When the application starts and stops twice in sequence
-    Then started is visible immediately, later records wait for shutdown and direct sync succeeds before and after each run
+    Then started is visible immediately and the pending record stays buffered until Stop
+    And the pending record appears exactly once when Stop returns and still exactly once after Sync
+    And direct Sync succeeds before and after each run
 
   # TestBufferFallbackError
   Scenario: Report a fallback flush failure once

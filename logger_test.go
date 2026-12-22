@@ -78,8 +78,13 @@ func TestJSON(t *testing.T) {
 				}
 			}
 			stack, ok := record["stack_trace"].(string)
-			if !ok || len(stack) == 0 || record["stacktrace"] != nil || record["caller"] != nil {
+			if !ok || len(stack) == 0 {
 				t.Fatal("unexpected stack or caller fields", record)
+			}
+			for _, key := range []string{"stacktrace", "caller"} {
+				if _, ok := record[key]; ok {
+					t.Fatalf("unexpected field %q", key)
+				}
 			}
 			if tt.format == FormatElastic {
 				location, ok := record[tt.caller].(map[string]any)
@@ -105,43 +110,18 @@ func TestJSON(t *testing.T) {
 			if err := json.Unmarshal(output.Bytes(), &plain); err != nil {
 				t.Fatal(err)
 			}
-			if plain[tt.caller] != nil || plain["stack_trace"] != nil {
-				t.Fatal(plain)
+			for _, key := range []string{"source_location", "log.origin", "stack_trace", "stacktrace", "caller"} {
+				if _, ok := plain[key]; ok {
+					t.Fatalf("unexpected field %q", key)
+				}
 			}
 		})
 	}
 }
 
-func TestFormat(t *testing.T) {
+func TestInvalidLoggerFormat(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		input string
-		want  Format
-	}{
-		{want: FormatOpen},
-		{input: "Open", want: FormatOpen},
-		{input: "ELASTIC", want: FormatElastic},
-	}
-	for _, tt := range tests {
-		var format Format
-
-		if err := format.UnmarshalText([]byte(tt.input)); err != nil || format != tt.want {
-			t.Fatal(format, err)
-		}
-		raw, err := Format(tt.input).MarshalText()
-		if err != nil || string(raw) != string(tt.want) {
-			t.Fatal(string(raw), err)
-		}
-	}
-
-	format := FormatElastic
-	if err := format.UnmarshalText([]byte("bad")); err == nil || format != FormatElastic {
-		t.Fatal("invalid format changed destination")
-	}
-	if _, err := Format("bad").MarshalText(); err == nil {
-		t.Fatal("encoded invalid format")
-	}
 	if _, _, err := makeLogger(params{Config: Config{Format: "bad"}}); err == nil {
 		t.Fatal("accepted invalid config")
 	}

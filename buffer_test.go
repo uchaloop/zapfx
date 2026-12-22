@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.uber.org/fx"
@@ -17,8 +19,24 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
+type recordWriter struct {
+	t       *testing.T
+	records chan string
+}
+
 type recoveringWriter struct {
 	bytes.Buffer
+}
+
+func (w recordWriter) Write(p []byte) (int, error) {
+	select {
+	case w.records <- string(p):
+		return len(p), nil
+	default:
+		w.t.Error("unexpected extra record")
+
+		return 0, io.ErrShortWrite
+	}
 }
 
 func (w *recoveringWriter) Write(p []byte) (int, error) {
@@ -109,13 +127,14 @@ func TestBufferConcurrentStop(t *testing.T) {
 			},
 		),
 	)
-	for range workers {
+	for worker := range workers {
 		wg.Go(func() {
 			<-gate
-			logger.Info("concurrent")
-			ready <- struct{}{}
-			for range records - 1 {
-				logger.Info("concurrent")
+			for i := range records {
+				logger.Info("concurrent", zap.Int("id", worker*records+i))
+				if i == 0 {
+					ready <- struct{}{}
+				}
 			}
 		})
 	}
@@ -125,8 +144,33 @@ func TestBufferConcurrentStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkStoppedBuffer(t, logger, out)
-	if bytes.Count(out.Bytes(), []byte("concurrent")) != workers*records {
-		t.Fatal("lost concurrent logs")
+	var seen [workers * records]bool
+
+	for line := range bytes.Lines(out.Bytes()) {
+		var record struct {
+			Message string `json:"message"`
+			ID      *int   `json:"id"`
+		}
+
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.Message != "concurrent" {
+			continue
+		}
+		if record.ID == nil {
+			t.Fatal("missing record ID")
+		}
+		id := *record.ID
+		if id < 0 || id >= len(seen) || seen[id] {
+			t.Fatalf("invalid or duplicate record ID: %d", id)
+		}
+		seen[id] = true
+	}
+	for id, isPresent := range seen {
+		if !isPresent {
+			t.Fatalf("missing record ID: %d", id)
+		}
 	}
 }
 
@@ -184,6 +228,9 @@ func makeBufferedApp(t *testing.T, opts ...fx.Option) (*fx.App, *zap.Logger, *by
 func checkStoppedBuffer(t *testing.T, logger *zap.Logger, out *bytes.Buffer) {
 	t.Helper()
 
+	if bytes.Count(out.Bytes(), []byte("explicit")) != 1 {
+		t.Fatal("expected one explicit record after stop", out.String())
+	}
 	if bytes.Count(out.Bytes(), []byte("pending")) != 1 {
 		t.Fatal(out.String())
 	}
@@ -196,37 +243,62 @@ func checkStoppedBuffer(t *testing.T, logger *zap.Logger, out *bytes.Buffer) {
 func TestPeriodicFlush(t *testing.T) {
 	t.Parallel()
 
-	r, w := io.Pipe()
-	defer w.Close()
+	synctest.Test(t, func(t *testing.T) {
+		const interval = 7 * time.Second
 
-	b := makeBuffer(BufferConfig{FlushInterval: time.Millisecond}, w)
-	defer b.stop()
-	defer r.Close()
+		records := make(chan string, 1)
+		b := makeBuffer(BufferConfig{FlushInterval: interval}, recordWriter{t: t, records: records})
+		defer b.stop()
 
-	for range 2 {
-		var data [4]byte
+		check := func(want string) {
+			t.Helper()
 
-		b.start()
-		done := make(chan error, 1)
-		go func() {
-			_, err := io.ReadFull(r, data[:])
-			done <- err
-		}()
-		if _, err := b.Write([]byte("test")); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case err := <-done:
-			if err != nil || string(data[:]) != "test" {
-				t.Fatal(data, err)
+			synctest.Wait()
+			select {
+			case got := <-records:
+				if len(want) == 0 || got != want {
+					t.Fatalf("got %q, want %q", got, want)
+				}
+			default:
+				if len(want) != 0 {
+					t.Fatalf("missing record %q", want)
+				}
 			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("flush timed out")
+			if len(records) != 0 {
+				t.Fatal("unexpected extra record")
+			}
 		}
-		if err := b.stop(); err != nil {
-			t.Fatal(err)
+		write := func(value string) {
+			t.Helper()
+
+			if _, err := b.Write([]byte(value)); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
+
+		for range 2 {
+			b.start()
+			time.Sleep(interval / 2)
+			for _, value := range []string{"first", "second"} {
+				write(value)
+				check("")
+				time.Sleep(interval - time.Nanosecond)
+				check("")
+				time.Sleep(time.Nanosecond)
+				check(value)
+			}
+			write("pending")
+			check("")
+			if err := b.stop(); err != nil {
+				t.Fatal(err)
+			}
+			check("pending")
+			write("direct")
+			check("direct")
+			time.Sleep(2 * interval)
+			check("")
+		}
+	})
 }
 
 func TestFlushError(t *testing.T) {
@@ -273,6 +345,9 @@ func TestBufferCapacity(t *testing.T) {
 
 	if _, err := b.Write([]byte("abc")); err != nil {
 		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Fatal("premature flush before overflow", out.String())
 	}
 	if _, err := b.Write([]byte("de")); err != nil {
 		t.Fatal(err)
@@ -557,6 +632,9 @@ func TestBufferStarted(t *testing.T) {
 		}
 		if err := app.Stop(t.Context()); err != nil {
 			t.Fatal(err)
+		}
+		if bytes.Count(out.Bytes(), []byte("pending")) != 1 {
+			t.Fatal("expected one pending record immediately after stop", out.String())
 		}
 		if err := logger.Sync(); err != nil {
 			t.Fatal(err)

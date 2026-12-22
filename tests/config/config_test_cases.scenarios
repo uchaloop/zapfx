@@ -1,0 +1,49 @@
+Feature: Logging configuration
+
+  # TestFormat
+  Scenario Outline: Canonical profile names
+    Given the profile name is <input>
+    When the name is encoded and decoded independently
+    Then each operation yields <format>
+
+    Examples:
+      | input   | format  |
+      | empty   | open    |
+      | Open    | open    |
+      | ELASTIC | elastic |
+
+  # TestConfigValidate
+  Scenario: Validate logging settings before creating a logger
+    Given a zero, mixed-case or invalid configuration
+    When Config.Validate checks the format and enabled buffer settings
+    Then it reports all invalid settings together and ignores disabled buffer limits
+
+  # TestConfigDefaults
+  Scenario: Apply defaults to an empty configuration
+    Given a zero configuration
+    When SetDefaults runs
+    Then the format is open, level is info, caller is automatic and buffering defaults to off with 64 KiB and one second
+
+  # TestFormatDiagnostic
+  Scenario Outline: Reject an unknown profile without disclosing its value
+    Given an unsupported profile
+    When <operation> checks the profile
+    Then the error lists the supported profiles and omits the input
+
+    Examples:
+      | operation     |
+      | MarshalText   |
+      | UnmarshalText |
+      | Validate      |
+
+  # TestFormatDiagnostic
+  Scenario: An invalid profile leaves the destination unchanged
+    Given the destination holds the elastic profile
+    When UnmarshalText receives an unsupported profile
+    Then decoding fails and the destination is still elastic
+
+  # TestConfigDefaults
+  Scenario: Apply defaults to an existing configuration
+    Given an elastic debug configuration with explicit caller and buffer settings
+    When SetDefaults runs
+    Then only the profile, buffer size and flush interval are reset to open, 64 KiB and one second
